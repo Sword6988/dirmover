@@ -1,0 +1,189 @@
+<Window x:Class="UserDM.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="用户资料转移工具" Width="840" Height="640"
+        MinWidth="760" MinHeight="560"
+        ResizeMode="CanResize" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
+        FontSize="13"
+        Icon="pack://application:,,,/tips.ico">
+    <Grid Background="{StaticResource WindowBackgroundBrush}">
+        <Grid Margin="26,20,26,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" MinHeight="150" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- ============ 页头：图标 + 标题 + 说明 ============ -->
+            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="{StaticResource AppLogoDrawing}" Width="40" Height="40"
+                       VerticalAlignment="Center" />
+                <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                               FontSize="19" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" />
+                    <TextBlock Text="将个人文档目录转移至其他磁盘分区，或一键恢复系统默认位置"
+                               FontSize="12" Margin="0,3,0,0"
+                               Foreground="{StaticResource TextMutedBrush}" />
+                </StackPanel>
+            </StackPanel>
+            <Border Grid.Row="1" Height="1" Background="{StaticResource DividerBrush}"
+                    Margin="0,14,0,0" />
+
+            <!-- ============ 目录列表卡片 ============ -->
+            <Border Grid.Row="2" Margin="0,16,0,0"
+                    Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                    CornerRadius="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 卡片头：标题 + 全选 -->
+                    <Grid Grid.Row="0" Margin="16,10,16,10">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="选择要转移的目录" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <CheckBox x:Name="SelectAllCheckBox" HorizontalAlignment="Right"
+                                  VerticalAlignment="Center"
+                                  Content="全选/全不选" Style="{StaticResource Win11CheckBoxStyle}"
+                                  Checked="SelectAllCheckBox_Checked" Unchecked="SelectAllCheckBox_Unchecked" />
+                    </Grid>
+                    <Border Grid.Row="1" Height="1" Background="{StaticResource DividerBrush}" />
+
+                    <!-- 列表 -->
+                    <ListView x:Name="FolderListView" Grid.Row="2" BorderThickness="0"
+                              Background="Transparent" FontSize="13"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                              LayoutUpdated="FolderListView_LayoutUpdated">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="文件夹名称" Width="150"
+                                                HeaderContainerStyle="{StaticResource GridViewHeaderStyle}">
+                                    <GridViewColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <CheckBox Style="{StaticResource Win11CheckBoxStyle}"
+                                                          IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                          Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center"
+                                                           Foreground="{StaticResource TextPrimaryBrush}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </GridViewColumn.CellTemplate>
+                                </GridViewColumn>
+                                <GridViewColumn Header="当前路径" Width="270"
+                                                DisplayMemberBinding="{Binding CurrentPath}"
+                                                HeaderContainerStyle="{StaticResource GridViewHeaderStyle}" />
+                                <GridViewColumn Header="转移路径"
+                                                DisplayMemberBinding="{Binding TargetPath}"
+                                                HeaderContainerStyle="{StaticResource GridViewHeaderStyle}" />
+                            </GridView>
+                        </ListView.View>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="10,0" />
+                                <Setter Property="MinHeight" Value="35" />
+                                <Setter Property="FontSize" Value="13" />
+                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                                <Setter Property="BorderBrush" Value="{StaticResource DividerBrush}" />
+                                <Setter Property="BorderThickness" Value="0,0,0,1" />
+                                <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Background" Value="#FFF3F8FF" />
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource AccentHoverBrush}" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                    </ListView>
+                </Grid>
+            </Border>
+
+            <!-- ============ 转移设置卡片 ============ -->
+            <Border Grid.Row="3" Margin="0,14,0,0"
+                    Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                    CornerRadius="8">
+                <StackPanel Margin="16,14,16,14">
+                    <TextBlock Text="转移设置" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" />
+                    <Grid Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox x:Name="RecommendPathCheckBox" Grid.Column="0"
+                                  Content="推荐转移路径" Style="{StaticResource Win11CheckBoxStyle}"
+                                  VerticalAlignment="Center" MinWidth="126" IsChecked="True"
+                                  Checked="RecommendPathCheckBox_Checked" Unchecked="RecommendPathCheckBox_Unchecked" />
+                        <ComboBox x:Name="DestinationCombo" Grid.Column="1" Width="250" Margin="8,0,0,0"
+                                  Style="{StaticResource Win11ComboBoxStyle}" IsEditable="True"
+                                  Foreground="{StaticResource StatusGreenBrush}" />
+                        <CheckBox x:Name="CreateUserDirCheckBox" Grid.Column="2" Margin="24,0,0,0"
+                                  Content="创建当前用户目录" Style="{StaticResource Win11CheckBoxStyle}"
+                                  VerticalAlignment="Center" MinWidth="150"
+                                  Checked="CreateUserDirCheckBox_Changed" Unchecked="CreateUserDirCheckBox_Changed" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ============ 底部操作栏 ============ -->
+            <Grid Grid.Row="4" Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <!-- 状态提示条默认折叠不显示，StatusLabel 供后台状态更新与错误提示逻辑使用 -->
+                <TextBlock x:Name="StatusLabel" Grid.Column="0" Visibility="Collapsed"
+                           Text="欢迎使用本工具" VerticalAlignment="Center" />
+                <Button x:Name="RestoreButton" Grid.Column="1"
+                        Content="恢复系统默认值" Tag="&#xE777;"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Click="RestoreButton_Click" />
+                <Button x:Name="StartTransferButton" Grid.Column="2" Margin="10,0,0,0"
+                        Content="开始转移" Tag="&#xE72D;"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        Click="StartTransferButton_Click" />
+            </Grid>
+        </Grid>
+
+        <!-- ============ 处理中遮罩：转移/恢复在后台线程执行，此层阻止交互并提示进度 ============ -->
+        <Grid x:Name="BusyOverlay" Visibility="Collapsed" Background="#B3F3F3F3">
+            <Border Background="{StaticResource SurfaceBrush}" CornerRadius="8"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
+                    Padding="26,20" MinWidth="320"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="2" Direction="270"
+                                      Opacity="0.18" Color="#FF000000" />
+                </Border.Effect>
+                <StackPanel>
+                    <TextBlock x:Name="BusyText" Text="正在准备，请稍候……"
+                               FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" />
+                    <ProgressBar IsIndeterminate="True" Height="4" Margin="0,14,0,0"
+                                 Background="{StaticResource DividerBrush}"
+                                 Foreground="{StaticResource PrimaryBrush}"
+                                 BorderThickness="0" />
+                    <TextBlock Text="处理期间请勿关闭窗口" FontSize="12" Margin="0,10,0,0"
+                               Foreground="{StaticResource TextMutedBrush}" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,99 @@
+<Window x:Class="UserDM.Wpf.Controls.DialogWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="480" SizeToContent="Height"
+        WindowStyle="None" ResizeMode="NoResize"
+        AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" ShowActivated="True"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"
+        FontSize="13">
+    <Border Margin="18" CornerRadius="10"
+            Background="{StaticResource SurfaceBrush}"
+            BorderBrush="#FFDADADA" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="14" ShadowDepth="1" Direction="270"
+                              Opacity="0.30" Color="#FF000000" />
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- ===== 标题栏 ===== -->
+            <Grid Grid.Row="0" Background="Transparent"
+                  MouseLeftButtonDown="HeaderBorder_MouseLeftButtonDown">
+                <StackPanel Orientation="Horizontal" Margin="16,12,0,10" VerticalAlignment="Center">
+                    <Image Source="{StaticResource AppLogoDrawing}" Width="16" Height="16"
+                           VerticalAlignment="Center" />
+                    <TextBlock x:Name="TitleText" Margin="8,0,0,0" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                </StackPanel>
+                <Button x:Name="CloseButton" Width="40" Height="32" HorizontalAlignment="Right"
+                        VerticalAlignment="Center" Margin="0,4,6,0"
+                        Focusable="False" Click="CloseButton_Click" Cursor="Hand">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" CornerRadius="5" Background="Transparent">
+                                <TextBlock x:Name="Glyph" Text="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <!-- 图标颜色必须用 TargetName 直接改：TextBlock 的 Foreground 是本地值，
+                                     给 Button.Foreground 赋值传不进去（原先那句 Setter Property="Foreground"
+                                     是死代码，导致悬停变红底时 × 仍是灰色，对比度只有 1.9:1）。 -->
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#FFC42B1C" />
+                                    <Setter TargetName="Glyph" Property="Foreground" Value="#FFFFFFFF" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#FFA02316" />
+                                    <Setter TargetName="Glyph" Property="Foreground" Value="#FFFFFFFF" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
+            <Border Grid.Row="0" Height="1" VerticalAlignment="Bottom"
+                    Background="{StaticResource DividerBrush}" />
+
+            <!-- ===== 消息主体 ===== -->
+            <Grid Grid.Row="1" Margin="20,18,20,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border x:Name="IconBadge" Grid.Column="0" Width="42" Height="42"
+                        CornerRadius="10" VerticalAlignment="Top">
+                    <TextBlock x:Name="IconGlyph" FontFamily="Segoe MDL2 Assets" FontSize="22"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <TextBlock x:Name="MessageText" Grid.Column="1" Margin="14,0,0,0"
+                           TextWrapping="Wrap" LineHeight="21"
+                           Foreground="{StaticResource TextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+            </Grid>
+
+            <!-- ===== 按钮区 =====
+                 弹窗按钮的 MinWidth 统一压到 76：主/次样式里的 128 / 94 是为主窗口
+                 「开始转移」「恢复系统默认值」那种四~七字标签定的，用在一两个字的弹窗
+                 按钮上会宽出一截。这里用局部值覆盖样式，主窗口不受影响。 -->
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                        Margin="0,12,20,18">
+                <Button x:Name="YesButton" Content="是" Tag="&#xE73E;" MinWidth="76"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        Click="YesButton_Click" />
+                <Button x:Name="NoButton" Content="否" Tag="&#xE711;" MinWidth="76"
+                        Style="{StaticResource SecondaryButtonStyle}" Margin="10,0,0,0"
+                        Click="NoButton_Click" />
+                <Button x:Name="OkButton" Content="确定" Tag="&#xE73E;" MinWidth="76"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        Click="OkButton_Click" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

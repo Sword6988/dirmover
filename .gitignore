@@ -1,0 +1,27 @@
+# 构建产物（按约定 dist/ 不入库，发布物只作为 Release 附件）
+bin/
+obj/
+dist/
+build_work/
+
+# 编译 / 截图 / 校验日志
+*.log
+
+# 运行期生成
+UserDM.ini
+logs/
+backups/
+
+# 编辑器 / 系统
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+
+# 内部 / 开发产物
+.workbuddy/
+dev_archive/
+analysis_output/
