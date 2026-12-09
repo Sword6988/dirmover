@@ -159,7 +159,7 @@ namespace UserDM.Wpf.Services
             catch (DecoderFallbackException)
             {
                 encoding = IniEncoding.Ansi;
-                return Encoding.Default.GetString(bytes);
+                return Gbk.GetString(bytes);
             }
 
             if (IsAsciiOnly(utf8Text))
@@ -177,7 +177,7 @@ namespace UserDM.Wpf.Services
 
             // 歧义区：GBK 的双字节序列可能恰好是合法 UTF-8（例如“目录”的 C4BF C2BC），
             // 单看解码是否成功会误判，改为比较两侧“像正常文本”的字符数。
-            string ansiText = Encoding.Default.GetString(bytes);
+            string ansiText = Gbk.GetString(bytes);
             int utf8Score = ScoreCommonText(utf8Text);
             int ansiScore = ScoreCommonText(ansiText);
 
@@ -222,10 +222,8 @@ namespace UserDM.Wpf.Services
         }
 
         /// <summary>
-        /// 该文本能否用系统 ANSI 代码页完整表示（emoji、代理对、扩展区汉字不能）。
-        /// 判定必须用 <see cref="Encoding.Default"/>（即落盘时真正用的那套 ANSI 代码页），
-        /// 不能用固定 GBK(936)：在非中文系统上两者并不相同——GBK 认为"文"是双字节可表示，
-        /// 而 CP1252 编码出来只有一个 '?'，于是中文名会被写成问号。判定与落盘保持同一套编码即可。
+        /// 该文本能否用 GBK(936) 完整表示（emoji、代理对、扩展区汉字不能）。
+        /// 判定与落盘统一用 Gbk：若用系统 ANSI（英文系统上是 CP1252），中文会被写成问号。
         /// </summary>
         private static bool IsAnsiRepresentable(string text)
         {
@@ -239,7 +237,7 @@ namespace UserDM.Wpf.Services
                 {
                     return false;
                 }
-                if (Encoding.Default.GetByteCount(new string(c, 1)) < 2)
+                if (Gbk.GetByteCount(new string(c, 1)) < 2)
                 {
                     return false;
                 }
@@ -311,14 +309,6 @@ namespace UserDM.Wpf.Services
                 }
             }
             return value;
-        }
-
-        /// <summary>写入单个 INI 值。</summary>
-        public static void WriteIni(string path, string section, string key, string value)
-        {
-            Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            values[key] = value ?? string.Empty;
-            WriteIniValues(path, section, values);
         }
 
         /// <summary>一次写入同一段的多个键：读一次、写一次，不留中间状态。</summary>
@@ -551,7 +541,8 @@ namespace UserDM.Wpf.Services
         {
             if (encoding != IniEncoding.Utf16Le)
             {
-                return Encoding.Default.GetBytes(text);
+                // 判定与落盘统一用 GBK(936)，非中文系统上不再把 GBK 中文写成问号。
+                return Gbk.GetBytes(text);
             }
             byte[] body = Encoding.Unicode.GetBytes(text);
             byte[] withBom = new byte[body.Length + 2];
@@ -672,7 +663,6 @@ namespace UserDM.Wpf.Services
         {
             AppSettings settings = new AppSettings();
             settings.IniPath = GetIniPath();
-            settings.HasIni = File.Exists(settings.IniPath);
 
             settings.Title = SanitizeSingleLine(
                 ReadIni(settings.IniPath, "config", "Title", Strings.AppTitleDefault), 80, Strings.AppTitleDefault);
@@ -682,7 +672,7 @@ namespace UserDM.Wpf.Services
             string noDrive = ReadIni(settings.IniPath, "config", "NoDrive", "other");
             settings.NoDriveKeep = string.Equals(noDrive, "keep", StringComparison.OrdinalIgnoreCase);
 
-            settings.Option = ReadIni(settings.IniPath, "config", "Option", "0|1|2|3|4|5|6");
+            settings.Option = ReadIni(settings.IniPath, "config", "Option", "0");
             settings.Destination = ReadIni(settings.IniPath, "config", "Destination", "?");
             settings.UserDir = string.Equals(ReadIni(settings.IniPath, "config", "UserDir", "1"), "1", StringComparison.Ordinal);
 

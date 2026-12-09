@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="2.22.10.1" name="UserDM" processorArchitecture="*" />
+  <assemblyIdentity version="4.0.0.0" name="UserDM" processorArchitecture="*" />
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- 程序只操作当前用户的 HKCU 与目录，不需要管理员权限。强制提权会在
+             “以其他用户身份运行”时把 HKCU 指向提权账号，导致操作错用户的数据。 -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

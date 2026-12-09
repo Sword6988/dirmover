@@ -20,6 +20,7 @@ namespace UserDM.Wpf.Services
         private const string EnvironmentKey = @"Environment";
 
         private readonly Action<string> _statusCallback;
+        private readonly Action<int, int> _progressCallback;
 
         /// <summary>最近一次操作的项目级错误；为 null 表示没有出错。调用方据此区分"没事可做"与"出错了"。</summary>
         public string LastError { get; private set; }
@@ -27,9 +28,127 @@ namespace UserDM.Wpf.Services
         /// <summary>非致命的收尾警告（清理/KillExplorer/Desktop.ini）；不影响操作结果判定。</summary>
         public string Warning { get; private set; }
 
-        public TransferService(Action<string> statusCallback)
+        /// <summary>注册表原值快照：失败时精确还原，包括"原本不存在"的情况。</summary>
+        private sealed class RegistrySnapshot
+        {
+            public string SubKey;
+            public string Name;
+            public bool Captured;
+            public bool Existed;
+            public object Value;
+            public RegistryValueKind Kind;
+            public bool IsGuidValue;
+        }
+
+        /// <summary>单个目录项的操作记录：已开始处理的项目在失败时据此回滚。</summary>
+        private sealed class OperationRecord
+        {
+            public string ValueName;
+            public string SourcePath;
+            public string TargetPath;
+            // 目标位置在操作前是否已有目录：回滚时只清理本次新建的部分副本，不碰用户原有数据。
+            public bool TargetExisted;
+            public readonly List<RegistrySnapshot> Snapshots = new List<RegistrySnapshot>();
+        }
+
+        private static string PendingLogPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserDM.pending.log"); }
+        }
+
+        private static string FailureLogPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserDM.failure.log"); }
+        }
+
+        /// <summary>写操作开始标记：进程崩溃/强杀后下次启动可提示用户检查数据状态。</summary>
+        private static void WritePendingLog(string operation)
+        {
+            try
+            {
+                File.WriteAllText(PendingLogPath,
+                    "Operation=" + operation + "\r\nTime=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    + "\r\nUser=" + Environment.UserName + "\r\n", Encoding.UTF8);
+            }
+            catch (Exception)
+            {
+                // 标记写不下去不影响主流程。
+            }
+        }
+
+        private static void ClearPendingLog()
+        {
+            try
+            {
+                if (File.Exists(PendingLogPath))
+                {
+                    File.Delete(PendingLogPath);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>把失败与回滚结果落盘，供事后核对；日志写在 exe 同目录。</summary>
+        private static void WriteFailureLog(string operation, string error, string rollback)
+        {
+            try
+            {
+                using (StreamWriter writer = new StreamWriter(FailureLogPath, true, Encoding.UTF8))
+                {
+                    writer.WriteLine("=== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===");
+                    writer.WriteLine("操作: " + operation);
+                    writer.WriteLine("错误: " + error);
+                    writer.WriteLine("回滚: " + rollback);
+                    writer.WriteLine();
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        public TransferService(Action<string> statusCallback, Action<int, int> progressCallback = null)
         {
             _statusCallback = statusCallback;
+            _progressCallback = progressCallback;
+        }
+
+        /// <summary>通知 UI 当前处理到第几项（共几项）。回调失败不影响主流程。</summary>
+        private void ReportProgress(int current, int total)
+        {
+            if (_progressCallback == null)
+            {
+                return;
+            }
+            try
+            {
+                _progressCallback(current, total);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>统计本次实际会处理的项目数，用于量化进度。</summary>
+        private static int CountWorkItems(IList<DirectoryItem> items)
+        {
+            int count = 0;
+            foreach (DirectoryItem item in items)
+            {
+                if (!item.IsChecked)
+                {
+                    continue;
+                }
+                string current = (item.CurrentPath ?? string.Empty).TrimEnd('\\');
+                string target = (item.TargetPath ?? string.Empty).TrimEnd('\\');
+                if (!string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    count++;
+                }
+            }
+            return count;
         }
 
         /// <summary>累加非致命警告，保证多条警告都能在完成弹窗里看到。</summary>
@@ -43,23 +162,272 @@ namespace UserDM.Wpf.Services
             }
         }
 
+        /// <summary>
+        /// 转移时记录 GUID 值原本是否存在，供恢复时精确还原：
+        /// 原本有的写回默认路径，原本没有的删除。否则一轮转移→恢复会凭空多/少注册表值。
+        /// </summary>
+        private static string RegStatePath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserDM.regstate.ini"); }
+        }
+
+        private static void WriteGuidState(List<OperationRecord> records)
+        {
+            Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (OperationRecord record in records)
+            {
+                foreach (RegistrySnapshot snap in record.Snapshots)
+                {
+                    if (snap.IsGuidValue)
+                    {
+                        values[snap.Name] = snap.Existed ? "1" : "0";
+                    }
+                }
+            }
+            if (values.Count == 0)
+            {
+                return;
+            }
+            try
+            {
+                ConfigService.WriteIniValues(RegStatePath, "GuidValues", values);
+            }
+            catch (Exception)
+            {
+                // 状态写不下去时恢复方向退回"删除 GUID 值"的旧行为，不影响本次转移。
+            }
+        }
+
+        private static bool GuidValueExistedOriginally(string guidName)
+        {
+            if (string.IsNullOrEmpty(guidName))
+            {
+                return false;
+            }
+            try
+            {
+                return string.Equals(ConfigService.ReadIni(RegStatePath, "GuidValues", guidName, "0"),
+                    "1", StringComparison.Ordinal);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static void ClearRegState()
+        {
+            try
+            {
+                if (File.Exists(RegStatePath))
+                {
+                    File.Delete(RegStatePath);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>读取注册表值现有类型；不存在或读不到时返回 fallback。</summary>
+        private static RegistryValueKind GetValueKind(string subKey, string name, RegistryValueKind fallback)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(subKey))
+                {
+                    if (key != null && key.GetValue(name, null) != null)
+                    {
+                        return key.GetValueKind(name);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return fallback;
+        }
+
+        /// <summary>读取一个注册表值的原样快照，供失败回滚使用。</summary>
+        private static void CaptureValue(string subKey, string name, OperationRecord record, bool isGuidValue = false)
+        {
+            if (string.IsNullOrEmpty(name) || record == null)
+            {
+                return;
+            }
+            RegistrySnapshot snap = new RegistrySnapshot
+            {
+                SubKey = subKey,
+                Name = name,
+                Captured = false,
+                IsGuidValue = isGuidValue
+            };
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(subKey))
+                {
+                    if (key != null)
+                    {
+                        object value = key.GetValue(name, null);
+                        snap.Captured = true;
+                        snap.Existed = value != null;
+                        if (value != null)
+                        {
+                            snap.Value = value;
+                            snap.Kind = key.GetValueKind(name);
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // 读不到就不记，回滚时跳过该值——宁可少还原也不要误删用户原有值。
+            }
+            record.Snapshots.Add(snap);
+        }
+
+        /// <summary>还原单个注册表值；成功返回 null，失败返回错误描述。</summary>
+        private static string RestoreSnapshot(RegistrySnapshot s)
+        {
+            if (s == null || !s.Captured)
+            {
+                return null;
+            }
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(s.SubKey, true)
+                    ?? Registry.CurrentUser.CreateSubKey(s.SubKey))
+                {
+                    if (key == null)
+                    {
+                        return s.Name + "：无法打开注册表键";
+                    }
+                    if (s.Existed)
+                    {
+                        key.SetValue(s.Name, s.Value, s.Kind);
+                    }
+                    else
+                    {
+                        key.DeleteValue(s.Name, false);
+                    }
+                }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return s.Name + "：" + ex.Message;
+            }
+        }
+
+        /// <summary>
+        /// 失败时回滚已开始项目的注册表值与目录位置。目录回移只在原位置已不存在时执行，
+        /// 避免覆盖用户后来手工放回的数据。返回可显示给用户的回滚结果摘要。
+        /// </summary>
+        private string RollbackRecords(List<OperationRecord> records, bool isTransfer)
+        {
+            if (records == null || records.Count == 0)
+            {
+                return "无项目需要回滚";
+            }
+            int okCount = 0;
+            List<string> failures = new List<string>();
+            foreach (OperationRecord record in records)
+            {
+                bool itemOk = true;
+                foreach (RegistrySnapshot snap in record.Snapshots)
+                {
+                    string error = RestoreSnapshot(snap);
+                    if (error != null)
+                    {
+                        itemOk = false;
+                        failures.Add(record.ValueName + "/" + error);
+                    }
+                }
+                try
+                {
+                    // Transfer: target→source；Restore: default→current（即 source）。
+                    string from = record.TargetPath;
+                    string to = record.SourcePath;
+                    if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to))
+                    {
+                        if (itemOk) okCount++;
+                        continue;
+                    }
+                    bool fromExists = Directory.Exists(from);
+                    bool toExists = Directory.Exists(to);
+
+                    if (!toExists && fromExists)
+                    {
+                        // 源已被删，目录整个搬到目标盘了：回滚必须把数据搬回原位置。
+                        // Directory.Move 不支持跨卷（C:\ → D:\ 抛 "源路径和目标路径必须具有相同的根"），
+                        // 而本工具的主场景恰恰就是跨卷——用 Move 等于回滚在最需要时必然失败，
+                        // 注册表还原了、数据却留在目标盘，用户看到的是"目录空了"。
+                        // 同卷仍用 Move（原子、快）；跨卷改为复制后删源。
+                        if (string.Equals(Path.GetPathRoot(from), Path.GetPathRoot(to), StringComparison.OrdinalIgnoreCase))
+                        {
+                            Directory.Move(from, to);
+                        }
+                        else
+                        {
+                            CopyDirectoryRecursive(from, to, from, null, null);
+                            // DeleteTreeSafely 只兜底清根目录的只读位，整树由调用方负责。
+                            // 收藏夹等目录的子目录带只读属性（实测 Links 目录），不清就删不掉，
+                            // 回滚会卡在半途：数据已复制回去、副本却残留，再次报"回滚失败"。
+                            ClearReadOnlyRecursive(from);
+                            DeleteTreeSafely(from);
+                        }
+                    }
+                    else if (toExists && fromExists && !record.TargetExisted)
+                    {
+                        // 源还在、目标副本也已经在：说明本项失败在"删源"之前。
+                        // 目标是本次操作新建的部分/完整副本，源完好，直接清掉副本即可回到原状。
+                        // 目标在操作前就存在时不动——那可能是用户自己的数据，不能替他删。
+                        ClearReadOnlyRecursive(from);
+                        DeleteTreeSafely(from);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    itemOk = false;
+                    failures.Add(record.ValueName + "/目录回移失败：" + ex.Message);
+                }
+                if (itemOk)
+                {
+                    okCount++;
+                }
+            }
+            string result = "已回滚 " + okCount + "/" + records.Count + " 项";
+            if (failures.Count > 0)
+            {
+                result += "；未完成：" + string.Join("；", failures);
+            }
+            return result;
+        }
+
         /// <summary>执行转移；返回是否有任何项目实际发生变化。</summary>
         public bool Transfer(IList<DirectoryItem> items, string destination, string cnDiy)
         {
             LastError = null;
             Warning = null;
             bool changed = false;
+            // 已开始处理的项目：失败时按快照回滚。写开始标记以覆盖进程崩溃场景。
+            List<OperationRecord> started = new List<OperationRecord>();
+            WritePendingLog("转移");
             // 本次操作中被跳过的重解析点（junction / 符号链接）按"源目录名\相对路径"收集，
             // 结束后聚合成一条告警：一个用户目录里可能有 3~7 个链接，逐个刷状态会淹没真正重要的提示。
             List<string> skippedReparseDirectories = new List<string>();
             List<string> skippedReparseFiles = new List<string>();
 
+            int totalItems = CountWorkItems(items);
+            int processed = 0;
             foreach (DirectoryItem item in items)
             {
                 if (!item.IsChecked)
                 {
                     continue;
                 }
+                processed++;
+                ReportProgress(processed, totalItems);
 
                 string current = (item.CurrentPath ?? string.Empty).TrimEnd('\\');
                 string target = (item.TargetPath ?? string.Empty).TrimEnd('\\');
@@ -91,6 +459,7 @@ namespace UserDM.Wpf.Services
                 {
                     LastError = "目标路径位于源目录之内，已中止：" + current;
                     _statusCallback(LastError);
+                    ClearPendingLog();
                     return false;
                 }
 
@@ -106,6 +475,22 @@ namespace UserDM.Wpf.Services
                         continue;
                     }
 
+                    // 动第一刀之前先留原值快照：复制、写注册表、删源任意一步失败都据此回滚。
+                    OperationRecord record = new OperationRecord
+                    {
+                        ValueName = item.ValueName,
+                        SourcePath = current,
+                        TargetPath = target,
+                        TargetExisted = Directory.Exists(target)
+                    };
+                    CaptureValue(UserShellFoldersKey, item.ValueName, record);
+                    CaptureValue(ShellFoldersKey, item.ValueName, record);
+                    if (SystemService.IsAboveWin61() && !string.IsNullOrEmpty(item.GuidName))
+                    {
+                        CaptureValue(UserShellFoldersKey, item.GuidName, record, true);
+                    }
+                    started.Add(record);
+
                     // 1) 先复制。复制失败时源目录与注册表都保持原状，可直接重试。
                     CopyDirectoryRecursive(current, target, current, skippedReparseDirectories, skippedReparseFiles);
 
@@ -117,7 +502,9 @@ namespace UserDM.Wpf.Services
                     {
                         WriteRegistryValue(ShellFoldersKey, item.ValueName, target, RegistryValueKind.String);
                     }
-                    WriteRegistryValue(registryKey, item.ValueName, target, RegistryValueKind.String);
+                    // 保留原值类型：REG_EXPAND_SZ 的项转移后仍是 ExpandString，恢复时才不会类型漂移。
+                    RegistryValueKind userKind = GetValueKind(registryKey, item.ValueName, RegistryValueKind.ExpandString);
+                    WriteRegistryValue(registryKey, item.ValueName, target, userKind);
 
                     if (SystemService.IsAboveWin61() && !string.IsNullOrEmpty(item.GuidName))
                     {
@@ -153,7 +540,10 @@ namespace UserDM.Wpf.Services
                 }
                 catch (Exception ex)
                 {
-                    LastError = "操作失败：" + ex.Message;
+                    string rollback = RollbackRecords(started, true);
+                    WriteFailureLog("转移", ex.Message, rollback);
+                    ClearPendingLog();
+                    LastError = "操作失败：" + ex.Message + "（已尝试回滚：" + rollback + "）";
                     _statusCallback(LastError);
                     return false;
                 }
@@ -178,17 +568,27 @@ namespace UserDM.Wpf.Services
                 try
                 {
                     CleanupUserFolder(destination, Environment.UserName);
-                    SystemService.KillExplorer();
                 }
                 catch (Exception ex)
                 {
                     AppendWarning("收尾清理未完成：" + ex.Message);
+                }
+                // 外壳刷新独立执行：清理失败不能连带跳过，否则注册表已改而资源管理器仍显示旧路径。
+                try
+                {
+                    SystemService.KillExplorer();
+                }
+                catch (Exception ex)
+                {
+                    AppendWarning("外壳刷新未完成：" + ex.Message);
                 }
 
                 // 没有任何项目变化时不创建目标目录、不写 Desktop.ini。
                 WriteDesktopIni(destination, cnDiy);
             }
 
+            WriteGuidState(started);
+            ClearPendingLog();
             return changed;
         }
 
@@ -198,18 +598,24 @@ namespace UserDM.Wpf.Services
             LastError = null;
             Warning = null;
             bool changed = false;
+            List<OperationRecord> started = new List<OperationRecord>();
+            WritePendingLog("恢复");
             // 与 Transfer 一致：跳过的重解析点在全部项目处理完后聚合成一条告警。
             List<string> skippedReparseDirectories = new List<string>();
             List<string> skippedReparseFiles = new List<string>();
             // 不同项目可能位于不同目标根（D:\UserData、E:\UserData…），每个根都要清理。
             HashSet<string> movedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+            int totalItems = CountWorkItems(items);
+            int processed = 0;
             foreach (DirectoryItem item in items)
             {
                 if (!item.IsChecked)
                 {
                     continue;
                 }
+                processed++;
+                ReportProgress(processed, totalItems);
 
                 try
                 {
@@ -250,12 +656,13 @@ namespace UserDM.Wpf.Services
                     }
 
                     // 默认路径落在源目录内部时同样会自我无限复制。
-                    if (IsSameOrUnder(defaultValue, current))
-                    {
-                        LastError = "默认路径位于当前目录之内，已中止恢复：" + current;
-                        _statusCallback(LastError);
-                        return false;
-                    }
+                if (IsSameOrUnder(defaultValue, current))
+                {
+                    LastError = "默认路径位于当前目录之内，已中止恢复：" + current;
+                    _statusCallback(LastError);
+                    ClearPendingLog();
+                    return false;
+                }
 
                     _statusCallback(Strings.StatusRestoring);
                     // 记录转移前所在的目标根，用于恢复后清理（不能用恢复后的默认路径推导）。
@@ -266,6 +673,38 @@ namespace UserDM.Wpf.Services
                     }
 
                     bool existed = Directory.Exists(current);
+                    if (!existed)
+                    {
+                        // 与 Transfer 同规则：源不在了就跳过，绝不"只写注册表报成功"——
+                        // 否则用户看到恢复成功，数据却还在目标盘没回来。
+                        AppendWarning("当前目录不存在，已跳过恢复：" + current);
+                        continue;
+                    }
+
+                    // 同 Transfer：动注册表前留快照，失败时还原原值与目录位置。
+                    OperationRecord record = new OperationRecord
+                    {
+                        ValueName = item.ValueName,
+                        SourcePath = current,
+                        TargetPath = defaultValue,
+                        TargetExisted = Directory.Exists(defaultValue)
+                    };
+                    CaptureValue(UserShellFoldersKey, item.ValueName, record);
+                    CaptureValue(ShellFoldersKey, item.ValueName, record);
+                    if (isEnvironment)
+                    {
+                        CaptureValue(EnvironmentKey, item.ValueName, record);
+                    }
+                    if (SystemService.IsAboveWin61() && !string.IsNullOrEmpty(item.GuidName))
+                    {
+                        CaptureValue(UserShellFoldersKey, item.GuidName, record);
+                        if (isEnvironment)
+                        {
+                            CaptureValue(EnvironmentKey, item.GuidName, record);
+                        }
+                    }
+                    started.Add(record);
+
                     if (existed)
                     {
                         CopyDirectoryRecursive(current, defaultValue, current, skippedReparseDirectories, skippedReparseFiles);
@@ -276,7 +715,12 @@ namespace UserDM.Wpf.Services
                     {
                         WriteRegistryValue(ShellFoldersKey, item.ValueName, defaultValue, RegistryValueKind.String);
                     }
-                    WriteRegistryValue(registryKey, item.ValueName, item.DefaultPathRaw, RegistryValueKind.ExpandString);
+                    // 按转移后保留下来的类型写回：ExpandString 写 %USERPROFILE% 原文，String 写展开后的绝对路径。
+                    RegistryValueKind restoreKind = GetValueKind(registryKey, item.ValueName, RegistryValueKind.ExpandString);
+                    string restoreValue = restoreKind == RegistryValueKind.ExpandString
+                        ? item.DefaultPathRaw
+                        : item.DefaultPathExpanded;
+                    WriteRegistryValue(registryKey, item.ValueName, restoreValue, restoreKind);
 
                     if (SystemService.IsAboveWin61() && !string.IsNullOrEmpty(item.GuidName))
                     {
@@ -287,7 +731,16 @@ namespace UserDM.Wpf.Services
                         }
                         else if (!string.Equals(item.GuidName, "TMP", StringComparison.OrdinalIgnoreCase))
                         {
-                            DeleteRegistryValue(UserShellFoldersKey, item.GuidName);
+                            if (GuidValueExistedOriginally(item.GuidName))
+                            {
+                                // 转移前就存在的 GUID 值写回默认路径；原本没有的才删除。
+                                WriteRegistryValue(UserShellFoldersKey, item.GuidName,
+                                    item.DefaultPathExpanded, RegistryValueKind.String);
+                            }
+                            else
+                            {
+                                DeleteRegistryValue(UserShellFoldersKey, item.GuidName);
+                            }
                         }
                         else
                         {
@@ -321,7 +774,10 @@ namespace UserDM.Wpf.Services
                 }
                 catch (Exception ex)
                 {
-                    LastError = "操作失败：" + ex.Message;
+                    string rollback = RollbackRecords(started, false);
+                    WriteFailureLog("恢复", ex.Message, rollback);
+                    ClearPendingLog();
+                    LastError = "操作失败：" + ex.Message + "（已尝试回滚：" + rollback + "）";
                     _statusCallback(LastError);
                     return false;
                 }
@@ -342,6 +798,8 @@ namespace UserDM.Wpf.Services
                 }
             }
 
+            ClearRegState();
+            ClearPendingLog();
             return changed;
         }
 
@@ -473,16 +931,6 @@ namespace UserDM.Wpf.Services
                 // 名字显示不全是观感问题，不该让整次转移失败；记一条告警即可。
                 AppendWarning("目录显示名写入失败：" + target + "（" + ex.Message + "）");
             }
-        }
-
-        /// <summary>
-        /// 递归复制目录并覆盖同名文件。文件的时间戳与属性按源文件回填，
-        /// 与资源管理器复制文件的表现一致。
-        /// </summary>
-        private static void CopyDirectoryRecursive(string source, string target)
-        {
-            // 兼容只关心"复制结果"的调用方（测试脚本按两参数反射调用）：不收集告警，跳过的链接只是不复制。
-            CopyDirectoryRecursive(source, target, source, null, null);
         }
 
         /// <summary>
@@ -742,8 +1190,7 @@ namespace UserDM.Wpf.Services
         /// <summary>
         /// 删除整棵目录树，绝不跟随树内的重解析点。
         /// 实测结论（.NET Framework 4.8 / CLR 4.0.30319.42000，Windows 10.0.26300，脚本
-        /// analysis_output/probe_delete_reparse_framework.ps1、probe_delete_reparse_files.ps1、
-        /// probe_delete_reparse2.ps1 三份独立测量结果一致）：
+        /// 多份独立探针测量结果一致）：
         ///   1) Directory.Delete(path, true) 遇到【目录符号链接】时删的是链接本身，链接目标里的
         ///      哨兵文件与子目录全部完好 —— 不会跟随，这一点是安全的；
         ///   2) 但遇到【junction】（IO_REPARSE_TAG_MOUNT_POINT）时会抛 IOException
@@ -798,7 +1245,17 @@ namespace UserDM.Wpf.Services
             {
                 display.Add(ToDisplayPath(path, failure.Path));
             }
-            AppendWarning("已跳过无法删除的重解析点（" + DescribeLinkFailure(failures[0].Error)
+            // 汇总所有失败原因，不只点名第一个，用户才能知道是权限、占用还是链接类型问题。
+            List<string> reasons = new List<string>();
+            foreach (ReparseRemovalFailure failure in failures)
+            {
+                string reason = DescribeLinkFailure(failure.Error);
+                if (!reasons.Contains(reason))
+                {
+                    reasons.Add(reason);
+                }
+            }
+            AppendWarning("已跳过无法删除的重解析点（" + string.Join("、", reasons.ToArray())
                 + "），源目录未删除干净，请手动清理：" + SummarizePathList(display));
         }
 
@@ -844,7 +1301,7 @@ namespace UserDM.Wpf.Services
             }
 
             string message = ex.Message ?? string.Empty;
-            if (ContainsAny(message, new string[] { "拒绝访问", "访问被拒绝", "access is denied" }))
+            if (ContainsAny(message, new string[] { "拒绝访问", "访问被拒绝", "access is denied", "is denied" }))
             {
                 return "权限不足";
             }
@@ -999,7 +1456,7 @@ namespace UserDM.Wpf.Services
         /// 【曾经漏掉根目录自身】本方法原先只遍历 GetFiles / GetDirectories 拿到的子项，path 自己的
         /// ReadOnly 位从来没有被清过。而 Windows 默认就把"收藏夹"建成只读目录（desktop.ini 的自定义
         /// 图标需要），于是"转移收藏夹"必然报"操作失败：对路径…的访问被拒绝。"——此时复制与注册表
-        /// 都已生效，属于误报失败。实测（analysis_output 下的只读目录探针，CLR 4.0.30319.42000）：
+        /// 都已生效，属于误报失败。实测（只读目录探针，CLR 4.0.30319.42000）：
         ///   目录自身只读 → Directory.Delete(path, true) 抛 IOException 0x80131620"访问被拒绝"；
         ///   先清掉根目录的只读位再删 → 删除成功。
         /// 所以循环结束后必须把 path 自己也过一遍。
@@ -1064,7 +1521,103 @@ namespace UserDM.Wpf.Services
         }
 
         /// <summary>
-        /// 删除源目录前的安全守卫：拒绝盘符根、系统/用户保留目录及其祖先目录。
+        /// 枚举本机除当前用户外的全部用户配置文件目录。
+        /// 注册表路径是外部数据，被改写成"另一个用户\Documents"时，仅保护当前用户 profile
+        /// 不足以阻止删除他人资料。优先读 HKLM ProfileList（含已卸载用户），失败时退回枚举
+        /// 系统盘 Users 目录。返回的是归一化后的绝对路径，调用方把它们当作禁止删除的子树。
+        /// </summary>
+        private static string[] GetOtherUserProfiles(string currentProfile)
+        {
+            List<string> paths = new List<string>();
+            string current = string.IsNullOrEmpty(currentProfile)
+                ? string.Empty : currentProfile.TrimEnd('\\');
+
+            try
+            {
+                using (RegistryKey list = Registry.LocalMachine.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"))
+                {
+                    if (list != null)
+                    {
+                        foreach (string sid in list.GetSubKeyNames())
+                        {
+                            using (RegistryKey sub = list.OpenSubKey(sid))
+                            {
+                                if (sub == null)
+                                {
+                                    continue;
+                                }
+                                object raw = sub.GetValue("ProfileImagePath", null);
+                                if (raw == null)
+                                {
+                                    continue;
+                                }
+                                string full = NormalizeDirectory(Convert.ToString(raw));
+                                // 跳过太短的路径（C:\ 之类）、当前用户、以及不存在的系统占位 profile。
+                                if (string.IsNullOrEmpty(full) || full.Length <= 3
+                                    || string.Equals(full, current, StringComparison.OrdinalIgnoreCase)
+                                    || !Directory.Exists(full))
+                                {
+                                    continue;
+                                }
+                                paths.Add(full);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // ProfileList 读不到时走下面的目录枚举兜底。
+            }
+
+            if (paths.Count == 0 && !string.IsNullOrEmpty(current))
+            {
+                try
+                {
+                    string usersRoot = Path.Combine(Path.GetPathRoot(current), "Users");
+                    if (Directory.Exists(usersRoot))
+                    {
+                        foreach (string dir in Directory.GetDirectories(usersRoot))
+                        {
+                            string full = NormalizeDirectory(dir);
+                            if (!string.IsNullOrEmpty(full)
+                                && !string.Equals(full, current, StringComparison.OrdinalIgnoreCase))
+                            {
+                                paths.Add(full);
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    //  enumeration 失败时返回空集合，由调用方按原有规则处理。
+                }
+            }
+
+            return paths.ToArray();
+        }
+
+        /// <summary>归一化目录路径，失败返回空串。</summary>
+        private static string NormalizeDirectory(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+            try
+            {
+                return Environment.ExpandEnvironmentVariables(path).TrimEnd('\\');
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// 删除源目录前的安全守卫：拒绝盘符根、系统/用户保留目录及其祖先目录，
+        /// 以及本机任何非当前用户的配置文件子树。
         /// 正常数据目录（C:\Users\&lt;u&gt;\Documents、D:\UserData\Documents、D:\Docs）全部放行。
         /// </summary>
         private static bool IsSafeDeleteTarget(string path)
@@ -1098,6 +1651,8 @@ namespace UserDM.Wpf.Services
             }
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             string appData = string.IsNullOrEmpty(userProfile) ? string.Empty : Path.Combine(userProfile, "AppData");
+            // 非当前用户的 profile 整棵子树一律禁止删除（见 GetOtherUserProfiles 的说明）。
+            string[] otherProfiles = GetOtherUserProfiles(userProfile);
             string[] reserved = new string[]
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -1129,7 +1684,7 @@ namespace UserDM.Wpf.Services
 
             // 系统目录内部没有任何合法的个人文档目录，一律拒绝：
             // 源路径完全由注册表决定，只拦住目录本身不足以防止误删（例如 C:\Windows\Fonts）。
-            string[] forbiddenTrees = new string[]
+            List<string> forbiddenTrees = new List<string>
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
@@ -1137,6 +1692,7 @@ namespace UserDM.Wpf.Services
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 appData
             };
+            forbiddenTrees.AddRange(otherProfiles);
             foreach (string item in forbiddenTrees)
             {
                 if (string.IsNullOrEmpty(item))
@@ -1390,9 +1946,8 @@ namespace UserDM.Wpf.Services
         }
 
         /// <summary>
-        /// 从完整路径中提取转移时创建的目标根：盘符路径取 X:\第一级目录，
-        /// UNC 路径取 \\server\share\第一级目录。只用于收尾清理。
-        /// 层级不足、本身就是盘符根/共享根、或认不出形态的写法一律返回空串，由调用方跳过清理。
+        /// 从完整路径中提取转移时创建的目标根：盘符路径取 X:\第一级目录。只用于收尾清理。
+        /// UNC 路径不参与清理（见方法内说明）；层级不足、盘符根或含 . / .. 段一律返回空串。
         /// 不能像旧实现那样按 IndexOf('\\', 3) 切片：
         ///   "D:\"            → 去尾分隔符后长度只剩 2，IndexOf 抛 ArgumentOutOfRangeException；
         ///   "\\srv\share\x"  → 切成 "\\srv"，把主机名当成根，清理阶段会去删 \\srv\用户名（共享被整棵删掉）；
@@ -1436,15 +1991,13 @@ namespace UserDM.Wpf.Services
                 return trimmed.Substring(0, 2) + "\\" + segments[0];
             }
 
-            // UNC：\\server\share\第一级\第二级…，根是 \\server\share\第一级。
+            // UNC 路径不作为清理起点：IsValidDestination 只接受 X:\一级目录，
+            // CleanupUserFolder 也明确拒绝 UNC/设备路径作为删除起点（远端内容不可控）。
+            // 这里直接返回空串，避免推导出一个永远不会被消费的"根"误导维护者。
+            // 注意：IsVolumeOrShareRoot 里的 UNC 判定是安全守卫，必须保留，与本方法无关。
             if (trimmed.StartsWith(@"\\", StringComparison.Ordinal))
             {
-                string[] segments = trimmed.Substring(2).Split(separators, StringSplitOptions.RemoveEmptyEntries);
-                if (segments.Length < 4 || HasDotSegment(segments))
-                {
-                    return string.Empty;
-                }
-                return @"\\" + segments[0] + @"\" + segments[1] + @"\" + segments[2];
+                return string.Empty;
             }
 
             return string.Empty;

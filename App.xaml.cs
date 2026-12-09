@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using UserDM.Wpf.Models;
@@ -7,8 +8,8 @@ using UserDM.Wpf.Services;
 [assembly: AssemblyTitle("用户资料转移工具")]
 [assembly: AssemblyDescription("用户资料转移工具")]
 [assembly: AssemblyProduct("用户资料转移工具")]
-[assembly: AssemblyVersion("2.22.10.1")]
-[assembly: AssemblyFileVersion("2.22.10.1")]
+[assembly: AssemblyVersion("4.0.0.0")]
+[assembly: AssemblyFileVersion("4.0.0.0")]
 
 namespace UserDM.Wpf
 {
@@ -25,6 +26,18 @@ namespace UserDM.Wpf
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+
+            // manifest 已声明 longPathAware，但 .NET Framework 4.8 的 System.IO 默认仍走旧路径处理，
+            // 必须在首次 Path/File 操作前关掉旧处理与长路径拦截，两者缺一不可。
+            try
+            {
+                AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+                AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            }
+            catch (Exception)
+            {
+                // 运行时不支持时沿用短路径行为，不影响启动。
+            }
 
             try
             {
@@ -82,6 +95,24 @@ namespace UserDM.Wpf
         /// </summary>
         private bool PreflightChecks(string title)
         {
+            // 上次操作被强杀/崩溃时 pending 标记会残留：注册表与目录可能停在中间态，必须让用户知道。
+            try
+            {
+                string pending = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UserDM.pending.log");
+                if (File.Exists(pending))
+                {
+                    ShowStartupPrompt(
+                        "检测到上次操作未正常结束，注册表与目录可能处于中间状态。\r\n"
+                        + "请核对程序目录下的 UserDM.failure.log 与各目录位置后再继续操作。",
+                        title, Controls.DialogIcon.Warning);
+                    File.Delete(pending);
+                }
+            }
+            catch (Exception)
+            {
+                // 提示/删除失败不阻断启动。
+            }
+
             // 按用户隔离的单实例：同一用户的多个会话互斥，不同用户互不干扰。
             try
             {
@@ -96,7 +127,23 @@ namespace UserDM.Wpf
             }
             catch (Exception)
             {
-                // 互斥量不可用（如缺少全局对象权限）时放行，避免判重机制本身导致无法启动。
+                // Global\ 需要 SeCreateGlobalPrivilege，受限会话可能创建失败。
+                // 退回会话级互斥量仍能阻止同一用户在同一会话内重复启动。
+                try
+                {
+                    bool createdNew;
+                    _singleInstanceMutex = new System.Threading.Mutex(
+                        true, @"Local\UserDM.Wpf." + GetCurrentUserSid(), out createdNew);
+                    if (!createdNew)
+                    {
+                        ShowStartupPrompt(Strings.AlreadyRunning, title, Controls.DialogIcon.Warning);
+                        return false;
+                    }
+                }
+                catch (Exception)
+                {
+                    // 两种都失败时放行，避免判重机制本身导致无法启动。
+                }
             }
 
             if (SystemService.IsPeEnvironment())

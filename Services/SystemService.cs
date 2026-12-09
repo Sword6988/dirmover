@@ -11,6 +11,14 @@ namespace UserDM.Wpf.Services
     /// </summary>
     public static class SystemService
     {
+        private static bool _usbDetectionAvailable = true;
+
+        /// <summary>上一次 USB 枚举是否成功。失败时目标盘列表可能混入移动磁盘，需提示用户确认。</summary>
+        public static bool UsbDetectionAvailable
+        {
+            get { return _usbDetectionAvailable; }
+        }
+
         /// <summary>PE 环境判定：MiniNT 键存在，或 SystemBootDevice 为 ramdisk(0)。</summary>
         public static bool IsPeEnvironment()
         {
@@ -135,6 +143,7 @@ namespace UserDM.Wpf.Services
         private static HashSet<string> GetUsbDriveLetters()
         {
             HashSet<string> letters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _usbDetectionAvailable = true;
             try
             {
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
@@ -180,7 +189,8 @@ namespace UserDM.Wpf.Services
             }
             catch (Exception)
             {
-                // WMI 不可用时退化为仅按 DriveType 过滤。
+                // WMI 不可用时退化为仅按 DriveType 过滤，并标记检测结果不可信，由 UI 提示用户确认目标盘。
+                _usbDetectionAvailable = false;
             }
             return letters;
         }

@@ -72,6 +72,18 @@ namespace UserDM.Wpf
                 SelectAllCheckBox.IsChecked = allChecked;
 
                 _initializing = false;
+                // 无可用分区时按钮被禁用，而状态条是隐藏的——必须弹窗告知原因，否则用户只看到界面没反应。
+                if (_operationBlocked)
+                {
+                    Controls.DialogWindow.ShowInfo(_normalStatus, _settings.Title,
+                        Controls.DialogIcon.Warning, this);
+                }
+                else if (!SystemService.UsbDetectionAvailable)
+                {
+                    Controls.DialogWindow.ShowInfo(
+                        "无法枚举 USB 设备，目标盘列表可能包含移动磁盘。\r\n请确认所选目标路径是本机固定硬盘，不是 U 盘或移动硬盘。",
+                        _settings.Title, Controls.DialogIcon.Warning, this);
+                }
             }
             catch (Exception ex)
             {
@@ -79,14 +91,14 @@ namespace UserDM.Wpf
                 _initializing = false;
                 StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
                 StatusLabel.Text = "操作失败：" + ex.Message;
+                ShowFailureDialog(StatusLabel.Text);
             }
         }
 
         /// <summary>按注册表 User Shell Folders 的实际值建立列表数据。</summary>
         private void InitializeDirectoryItems()
         {
-            bool win10OrAbove = Environment.OSVersion.Version.Major >= 10;
-            List<DirectoryItem> definitions = Strings.CreateDefinitions(win10OrAbove);
+            List<DirectoryItem> definitions = Strings.CreateDefinitions();
             HashSet<int> checkedIndexes = new HashSet<int>();
             if (!string.IsNullOrEmpty(_settings.Option))
             {
@@ -283,6 +295,24 @@ namespace UserDM.Wpf
             }
         }
 
+        /// <summary>后台线程报告进度：切回 UI 线程更新量化进度条。</summary>
+        private void SetProgressFromWorker(int current, int total)
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action<int, int>(SetProgressFromWorker), current, total);
+                return;
+            }
+            if (total <= 0)
+            {
+                return;
+            }
+            BusyProgressBar.IsIndeterminate = false;
+            BusyProgressBar.Maximum = total;
+            BusyProgressBar.Value = current;
+            BusyPercentText.Text = current + " / " + total;
+        }
+
         /// <summary>工作线程可能改写了目录项的当前路径，回到 UI 线程后统一刷新列表。</summary>
         private void RefreshItemPaths()
         {
@@ -297,6 +327,9 @@ namespace UserDM.Wpf
         {
             _isBusy = true;
             BusyText.Text = text;
+            BusyProgressBar.IsIndeterminate = true;
+            BusyProgressBar.Value = 0;
+            BusyPercentText.Text = string.Empty;
             BusyOverlay.Visibility = Visibility.Visible;
         }
 
@@ -414,6 +447,13 @@ namespace UserDM.Wpf
                 return;
             }
 
+            bool confirm = Controls.DialogWindow.Show(Strings.TransferConfirm, _settings.Title,
+                Controls.DialogButtons.YesNo, Controls.DialogIcon.Question, defaultYes: false, owner: this);
+            if (!confirm)
+            {
+                return;
+            }
+
             // 复制在后台线程执行：目录项快照与参数先取好，避免工作线程访问可变状态。
             string destination = _destination;
             string cnDiy = _settings.CnDiy;
@@ -424,7 +464,7 @@ namespace UserDM.Wpf
             StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
             try
             {
-                TransferService service = new TransferService(SetStatusFromWorker);
+                TransferService service = new TransferService(SetStatusFromWorker, SetProgressFromWorker);
                 bool changed = await Task.Run(() => service.Transfer(targets, destination, cnDiy));
                 RefreshItemPaths();
                 if (service.LastError != null)
@@ -463,12 +503,7 @@ namespace UserDM.Wpf
         /// <summary>恢复到系统默认值，带确认对话框。</summary>
         private async void DoRestore()
         {
-            // 无可用目标盘时恢复按钮仍可用，只禁用转移相关控件。
-            if (!CheckDesktopLocation())
-            {
-                return;
-            }
-
+            // 恢复是把数据搬回系统默认位置，程序在桌面不影响结果，无需桌面位置检查。
             bool confirm = Controls.DialogWindow.Show(Strings.RestoreConfirm, _settings.Title,
                 Controls.DialogButtons.YesNo, Controls.DialogIcon.Question, defaultYes: true, owner: this);
             if (!confirm)
@@ -483,7 +518,7 @@ namespace UserDM.Wpf
             StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
             try
             {
-                TransferService service = new TransferService(SetStatusFromWorker);
+                TransferService service = new TransferService(SetStatusFromWorker, SetProgressFromWorker);
                 bool changed = await Task.Run(() => service.Restore(targets));
                 RefreshItemPaths();
                 if (service.LastError != null)

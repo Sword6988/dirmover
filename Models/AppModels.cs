@@ -110,7 +110,6 @@ namespace UserDM.Wpf.Models
     public class AppSettings
     {
         public string IniPath { get; set; }
-        public bool HasIni { get; set; }
         public string Title { get; set; }
         public string CnDiy { get; set; }
         public string Option { get; set; }
@@ -123,7 +122,7 @@ namespace UserDM.Wpf.Models
             IniPath = string.Empty;
             Title = Strings.AppTitleDefault;
             CnDiy = "用户目录";
-            Option = "0|1|2|3|4|5|6";
+            Option = "0";
             Destination = "?";
             UserDir = true;
             NoDriveKeep = false;
@@ -163,10 +162,11 @@ namespace UserDM.Wpf.Models
         public const string StatusRestoreNothing = "勾选的项目已经是系统默认值了，无需操作！";
 
         public const string DesktopWarning = "检测到当前程序放在桌面并勾选了转移桌面，可能导致部分文件转移不完整！\r\n建议将本程序放在其它路径下运行！比如：D盘根目录\r\n\r\n点【是】继续运行\r\n点【否】取消本次操作";
+        public const string TransferConfirm = "即将把勾选的目录转移到目标位置，并修改注册表、删除源目录。\r\n此操作影响范围较大，请确认已保存并关闭相关窗口。\r\n\r\n点【是】立即转移\r\n点【否】取消操作";
         public const string RestoreConfirm = "是否将勾选项目恢复到系统默认值，进行操作前请保存并关闭已打开的窗口！\r\n\r\n点【是】立即恢复\r\n点【否】取消操作";
 
         /// <summary>目录项按界面展示顺序排列。</summary>
-        public static List<DirectoryItem> CreateDefinitions(bool win10OrAbove)
+        public static List<DirectoryItem> CreateDefinitions()
         {
             string usf = UserShellFoldersSubKey;
             List<DirectoryItem> list = new List<DirectoryItem>();
