@@ -167,7 +167,7 @@
         <Grid x:Name="BusyOverlay" Visibility="Collapsed" Background="#B3F3F3F3">
             <Border Background="{StaticResource SurfaceBrush}" CornerRadius="8"
                     BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1"
-                    Padding="26,20" MinWidth="320"
+                    Padding="26,20" MinWidth="320" MaxWidth="420"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="18" ShadowDepth="2" Direction="270"
@@ -175,6 +175,7 @@
                 </Border.Effect>
                 <StackPanel>
                     <TextBlock x:Name="BusyText" Text="正在准备，请稍候……"
+                               TextWrapping="Wrap"
                                FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" />
                     <ProgressBar x:Name="BusyProgressBar" IsIndeterminate="True" Height="4" Margin="0,14,0,0"
                                  Background="{StaticResource DividerBrush}"

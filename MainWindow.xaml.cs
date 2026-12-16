@@ -458,6 +458,9 @@ namespace UserDM.Wpf
             string destination = _destination;
             string cnDiy = _settings.CnDiy;
             List<DirectoryItem> targets = new List<DirectoryItem>(_items);
+            string failureMessage = null;
+            string infoMessage = null;
+            bool infoWarning = false;
 
             SetControlsEnabled(false);
             ShowBusy(Strings.BusyPreparing);
@@ -473,30 +476,43 @@ namespace UserDM.Wpf
                     _normalStatus = errorStatus;
                     StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
                     StatusLabel.Text = errorStatus;
-                    ShowFailureDialog(errorStatus);
-                    return;
+                    failureMessage = errorStatus;
                 }
-                _normalStatus = changed ? Strings.StatusTransferDone : Strings.StatusNothingToDo;
-                if (service.Warning != null)
+                else
                 {
-                    _normalStatus = _normalStatus + "（提示：" + service.Warning + "）";
+                    _normalStatus = changed ? Strings.StatusTransferDone : Strings.StatusNothingToDo;
+                    if (service.Warning != null)
+                    {
+                        _normalStatus = _normalStatus + "（提示：" + service.Warning + "）";
+                    }
+                    string done = _normalStatus + "！";
+                    StatusLabel.Foreground = FindResource("StatusGreenBrush") as Brush;
+                    StatusLabel.Text = done;
+                    // 只有"确实做了事、但留有提示"时才升级成警告图标；无事可做保持信息图标。
+                    infoMessage = done;
+                    infoWarning = changed && service.Warning != null;
                 }
-                string done = _normalStatus + "！";
-                StatusLabel.Foreground = FindResource("StatusGreenBrush") as Brush;
-                StatusLabel.Text = done;
-                // 只有"确实做了事、但留有提示"时才升级成警告图标；无事可做保持信息图标。
-                ShowInfoDialog(done, changed && service.Warning != null);
             }
             catch (Exception ex)
             {
                 StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
                 StatusLabel.Text = "操作失败：" + ex.Message;
-                ShowFailureDialog(StatusLabel.Text);
+                failureMessage = StatusLabel.Text;
             }
             finally
             {
+                // 先收起进度遮罩再弹结果框：否则结果弹窗出现时进度卡片还留在后面。
                 HideBusy();
                 SetControlsEnabled(true);
+            }
+
+            if (failureMessage != null)
+            {
+                ShowFailureDialog(failureMessage);
+            }
+            else if (infoMessage != null)
+            {
+                ShowInfoDialog(infoMessage, infoWarning);
             }
         }
 
@@ -512,6 +528,9 @@ namespace UserDM.Wpf
             }
 
             List<DirectoryItem> targets = new List<DirectoryItem>(_items);
+            string failureMessage = null;
+            string infoMessage = null;
+            bool infoWarning = false;
 
             SetControlsEnabled(false);
             ShowBusy(Strings.BusyPreparing);
@@ -527,29 +546,42 @@ namespace UserDM.Wpf
                     _normalStatus = errorStatus;
                     StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
                     StatusLabel.Text = errorStatus;
-                    ShowFailureDialog(errorStatus);
-                    return;
+                    failureMessage = errorStatus;
                 }
-                _normalStatus = changed ? Strings.StatusRestoreDone : Strings.StatusRestoreNothing;
-                if (service.Warning != null)
+                else
                 {
-                    _normalStatus = _normalStatus + "（提示：" + service.Warning + "）";
+                    _normalStatus = changed ? Strings.StatusRestoreDone : Strings.StatusRestoreNothing;
+                    if (service.Warning != null)
+                    {
+                        _normalStatus = _normalStatus + "（提示：" + service.Warning + "）";
+                    }
+                    StatusLabel.Foreground = FindResource("StatusGreenBrush") as Brush;
+                    StatusLabel.Text = _normalStatus;
+                    // 同转移方向：有"（提示：…）"且确实做了事时用警告图标。
+                    infoMessage = _normalStatus;
+                    infoWarning = changed && service.Warning != null;
                 }
-                StatusLabel.Foreground = FindResource("StatusGreenBrush") as Brush;
-                StatusLabel.Text = _normalStatus;
-                // 同转移方向：有"（提示：…）"且确实做了事时用警告图标。
-                ShowInfoDialog(_normalStatus, changed && service.Warning != null);
             }
             catch (Exception ex)
             {
                 StatusLabel.Foreground = FindResource("StatusRedBrush") as Brush;
                 StatusLabel.Text = "操作失败：" + ex.Message;
-                ShowFailureDialog(StatusLabel.Text);
+                failureMessage = StatusLabel.Text;
             }
             finally
             {
+                // 先收起进度遮罩再弹结果框：否则结果弹窗出现时进度卡片还留在后面。
                 HideBusy();
                 SetControlsEnabled(true);
+            }
+
+            if (failureMessage != null)
+            {
+                ShowFailureDialog(failureMessage);
+            }
+            else if (infoMessage != null)
+            {
+                ShowInfoDialog(infoMessage, infoWarning);
             }
         }
 
